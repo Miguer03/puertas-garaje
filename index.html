@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Puertas">
+<meta name="theme-color" content="#0E1116">
+<title>Puertas</title>
+<style>
+:root{--fondo:#0E1116;--tarjeta:#1A1F27;--acento:#3DDC97;--peligro:#FF6B6B;--aviso:#F5B942;--texto:#E8ECF1;--sec:#8A94A3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--texto);font-family:-apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 20px calc(env(safe-area-inset-bottom) + 24px);min-height:100vh}
+header{display:flex;justify-content:space-between;align-items:center;margin:20px 0 4px}
+h1{font-size:26px;margin:0}
+h2{font-size:18px;margin:28px 0 8px}
+button{font:inherit;border:none;cursor:pointer}
+.gear{background:none;color:var(--sec);font-size:24px;padding:8px}
+.estado{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sec);margin:0 0 20px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--sec)}
+.dot.ok{background:var(--acento)}
+.dot.warn{background:var(--aviso)}
+.dot.err{background:var(--peligro)}
+.card{display:flex;align-items:center;background:var(--tarjeta);border-radius:20px;padding:16px;margin-bottom:12px}
+.info{flex:1;min-width:0}
+.nombre{font-size:18px;font-weight:600}
+.msg{font-size:14px;color:var(--sec);margin-top:4px}
+.msg.err{color:var(--peligro)}
+.abrir{width:84px;height:84px;flex:0 0 84px;border-radius:50%;border:2px solid var(--acento);background:var(--tarjeta);color:var(--acento);font-weight:700;font-size:13px}
+.abrir.err{border-color:var(--peligro);color:var(--peligro)}
+.abrir:disabled{opacity:.4;cursor:default}
+.boton{width:100%;padding:14px;border-radius:16px;background:var(--acento);color:#000;font-weight:700;margin-top:12px}
+.secundario{background:var(--sec)}
+.peligro{background:var(--peligro)}
+.volver{background:none;color:var(--acento);font-size:16px;padding:0;margin-bottom:12px}
+label{display:block;font-size:13px;color:var(--sec);margin:12px 0 6px}
+input{width:100%;padding:14px;border-radius:12px;border:1px solid #2E3642;background:var(--tarjeta);color:var(--texto);font-size:16px}
+input:disabled{opacity:.5}
+.acc{display:flex;gap:4px}
+.acc button{background:none;color:var(--acento);padding:6px;font-size:14px}
+.acc .del{color:var(--peligro)}
+.vacio{color:var(--sec)}
+.oculto{display:none}
+.nota{font-size:13px;color:var(--sec);margin-top:16px;line-height:1.4}
+.fila{display:flex;gap:10px}
+.fila button{flex:1}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Puertas</h1>
+  <button class="gear" id="btnAjustes" aria-label="Ajustes">⚙</button>
+</header>
+<div class="estado"><span class="dot" id="dot"></span><span id="conexion">Sin configurar</span></div>
+
+<section id="vistaPrincipal">
+  <div id="lista"></div>
+</section>
+
+<section id="vistaAjustes" class="oculto">
+  <button class="volver" id="btnVolver">← Volver</button>
+
+  <h2>Conexión al broker</h2>
+  <label>Host</label>
+  <input id="cHost" autocomplete="off" placeholder="xxxx.ala.us-east-1.emqxsl.com">
+  <label>Puerto WebSocket TLS</label>
+  <input id="cPort" inputmode="numeric" placeholder="8084">
+  <label>Ruta</label>
+  <input id="cPath" placeholder="/mqtt">
+  <label>Usuario</label>
+  <input id="cUser" autocomplete="off" placeholder="backend_garage">
+  <label>Contraseña</label>
+  <input id="cPass" type="password" autocomplete="off">
+  <button class="boton" id="btnGuardarCfg">Guardar y conectar</button>
+
+  <h2>Puertas</h2>
+  <button class="boton" id="btnNueva">+ Añadir puerta</button>
+
+  <div id="form" class="oculto" style="margin-top:12px">
+    <label>Nombre</label>
+    <input id="fNombre" placeholder="Ej. Puerta principal">
+    <label>Código de la puerta (igual que en el ESP32)</label>
+    <input id="fCodigo" autocomplete="off" placeholder="garage02">
+    <div class="fila" style="margin-top:12px">
+      <button class="boton secundario" id="fCancelar">Cancelar</button>
+      <button class="boton" id="fGuardar">Guardar</button>
+    </div>
+  </div>
+
+  <div id="listaAjustes" style="margin-top:16px"></div>
+
+  <button class="boton peligro" id="btnBorrar">Borrar datos de este móvil</button>
+  <p class="nota">La contraseña se guarda solo en este navegador. El código publicado no contiene secretos.</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5/dist/mqtt.min.js"></script>
+<script>
+const BASE = 'smartgarage/finca';
+const TIMEOUT_ACK_MS = 5000;
+const TIEMPO_PULSO_MS = 3500;
+
+let puertas = JSON.parse(localStorage.getItem('puertasMqtt') || '[]');
+let cfg = JSON.parse(localStorage.getItem('cfgMqtt') || '{}');
+let client = null;
+let conectado = false;
+let editandoId = null;
+const estado = {};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+}[c]));
+
+function getEstado(id) {
+  if (!estado[id]) {
+    estado[id] = { online: null, busy: false, msg: 'Lista', err: false, timer: null, resetTimer: null };
+  }
+  return estado[id];
+}
+
+function guardarPuertas() {
+  localStorage.setItem('puertasMqtt', JSON.stringify(puertas));
+}
+
+function setConexion(texto, tipo = '') {
+  $('dot').className = 'dot ' + tipo;
+  $('conexion').textContent = texto;
+}
+
+function render() {
+  if (puertas.length === 0) {
+    $('lista').innerHTML = '<p class="vacio">No hay puertas. Pulsa ⚙ para añadir una.</p>';
+    return;
+  }
+  $('lista').innerHTML = puertas.map(p => {
+    const e = getEstado(p.id);
+    let linea = e.msg;
+    let err = e.err;
+
+    if (!conectado) { linea = 'Sin conexión con el broker'; err = true; }
+    else if (e.online === false) { linea = 'Puerta fuera de línea'; err = true; }
+
+    const deshabilitado = e.busy || !conectado || e.online === false;
+
+    return `
+      <div class="card">
+        <div class="info">
+          <div class="nombre">${esc(p.nombre)}</div>
+          <div class="msg ${err ? 'err' : ''}">${esc(linea)}</div>
+        </div>
+        <button class="abrir ${err ? 'err' : ''}" data-id="${esc(p.id)}" ${deshabilitado ? 'disabled' : ''}>
+          ${e.busy ? '...' : 'ABRIR'}
+        </button>
+      </div>`;
+  }).join('');
+}
+
+function renderAjustes() {
+  if (puertas.length === 0) {
+    $('listaAjustes').innerHTML = '<p class="vacio">Todavía no hay puertas.</p>';
+    return;
+  }
+  $('listaAjustes').innerHTML = puertas.map(p => `
+    <div class="card">
+      <div class="info">
+        <div class="nombre">${esc(p.nombre)}</div>
+        <div class="msg">${esc(p.id)}</div>
+      </div>
+      <div class="acc">
+        <button data-editar="${esc(p.id)}">Editar</button>
+        <button class="del" data-eliminar="${esc(p.id)}">Eliminar</button>
+      </div>
+    </div>`).join('');
+}
+
+function suscribirPuerta(id) {
+  if (!client || !conectado) return;
+  [`${BASE}/${id}/status`, `${BASE}/${id}/ack`].forEach(topic => {
+    client.subscribe(topic, { qos: 1 }, (err, granted) => {
+      if (err || (granted && granted[0] && granted[0].qos === 128)) {
+        setConexion('Sin permiso en EMQX para ' + topic, 'err');
+      }
+    });
+  });
+}
+
+function abrir(id) {
+  const e = getEstado(id);
+  if (!conectado || e.busy || e.online === false) return;
+
+  e.busy = true;
+  e.err = false;
+  e.msg = 'Enviando...';
+  render();
+
+  client.publish(`${BASE}/${id}/cmd`, 'abrir', { qos: 0 });
+
+  clearTimeout(e.timer);
+  e.timer = setTimeout(() => {
+    e.busy = false;
+    e.err = true;
+    e.msg = 'Sin respuesta de la puerta';
+    render();
+  }, TIMEOUT_ACK_MS);
+}
+
+function onAck(id, msg) {
+  const e = getEstado(id);
+  clearTimeout(e.timer);
+  e.busy = false;
+
+  if (msg === 'recibido') {
+    e.err = false;
+    e.msg = 'Puerta activada';
+    clearTimeout(e.resetTimer);
+    e.resetTimer = setTimeout(() => {
+      e.msg = 'Lista';
+      render();
+    }, TIEMPO_PULSO_MS);
+  } else if (msg === 'espera') {
+    e.err = true;
+    e.msg = 'Espera unos segundos';
+  } else {
+    e.err = true;
+    e.msg = 'Respuesta desconocida';
+  }
+  render();
+}
+
+function conectar() {
+  if (client) { client.end(true); client = null; }
+  conectado = false;
+
+  if (!cfg.host || !cfg.user || !cfg.pass) {
+    setConexion('Configura el broker en ⚙', 'err');
+    render();
+    return;
+  }
+
+  setConexion('Conectando...', 'warn');
+  const url = `wss://${cfg.host}:${cfg.port || 8084}${cfg.path || '/mqtt'}`;
+
+  client = mqtt.connect(url, {
+    username: cfg.user,
+    password: cfg.pass,
+    clientId: 'web-' + Math.random().toString(16).slice(2, 10),
+    clean: true,
+    keepalive: 30,
+    connectTimeout: 8000,
+    reconnectPeriod: 3000
+  });
+
+  client.on('connect', () => {
+    conectado = true;
+    setConexion('Conectado', 'ok');
+    puertas.forEach(p => suscribirPuerta(p.id));
+    render();
+  });
+
+  client.on('reconnect', () => setConexion('Reconectando...', 'warn'));
+
+  client.on('close', () => {
+    conectado = false;
+    setConexion('Sin conexión', 'err');
+    render();
+  });
+
+  client.on('error', err => setConexion('Error: ' + err.message, 'err'));
+
+  client.on('message', (topic, payload) => {
+    const partes = topic.split('/');   // smartgarage / finca / ID / tipo
+    const id = partes[2];
+    const tipo = partes[3];
+    if (!puertas.some(p => p.id === id)) return;
+
+    const msg = payload.toString().trim();
+    if (tipo === 'status') {
+      getEstado(id).online = msg === 'online';
+      render();
+    } else if (tipo === 'ack') {
+      onAck(id, msg);
+    }
+  });
+}
+
+// Al volver a la página desde segundo plano, reconectar si hace falta
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !conectado && cfg.host) conectar();
+});
+
+// Pantalla principal
+$('lista').addEventListener('click', ev => {
+  const b = ev.target.closest('.abrir');
+  if (b && !b.disabled) abrir(b.dataset.id);
+});
+
+// Navegación
+$('btnAjustes').onclick = () => {
+  $('cHost').value = cfg.host || '';
+  $('cPort').value = cfg.port || '';
+  $('cPath').value = cfg.path || '';
+  $('cUser').value = cfg.user || '';
+  $('cPass').value = cfg.pass || '';
+  renderAjustes();
+  $('vistaPrincipal').classList.add('oculto');
+  $('vistaAjustes').classList.remove('oculto');
+};
+
+$('btnVolver').onclick = () => {
+  $('form').classList.add('oculto');
+  editandoId = null;
+  $('vistaAjustes').classList.add('oculto');
+  $('vistaPrincipal').classList.remove('oculto');
+  render();
+};
+
+// Conexión
+$('btnGuardarCfg').onclick = () => {
+  cfg = {
+    host: $('cHost').value.trim(),
+    port: $('cPort').value.trim(),
+    path: $('cPath').value.trim(),
+    user: $('cUser').value.trim(),
+    pass: $('cPass').value
+  };
+  localStorage.setItem('cfgMqtt', JSON.stringify(cfg));
+  $('vistaAjustes').classList.add('oculto');
+  $('vistaPrincipal').classList.remove('oculto');
+  conectar();
+};
+
+// Formulario de puertas
+function abrirForm(p) {
+  editandoId = p ? p.id : null;
+  $('fNombre').value = p ? p.nombre : '';
+  $('fCodigo').value = p ? p.id : '';
+  $('fCodigo').disabled = !!p;   // el código no se cambia al editar
+  $('form').classList.remove('oculto');
+}
+
+$('btnNueva').onclick = () => abrirForm(null);
+$('fCancelar').onclick = () => {
+  $('form').classList.add('oculto');
+  editandoId = null;
+};
+
+$('fGuardar').onclick = () => {
+  const nombre = $('fNombre').value.trim();
+  const id = $('fCodigo').value.trim().toLowerCase();
+
+  if (!nombre) { alert('Escribe un nombre'); return; }
+  if (!/^[a-z0-9_-]{3,30}$/.test(id)) {
+    alert('Código no válido. Usa letras, números, guion o guion bajo (ej. garage02)');
+    return;
+  }
+  if (!editandoId && puertas.some(p => p.id === id)) {
+    alert('Ya existe una puerta con ese código');
+    return;
+  }
+
+  if (editandoId) {
+    puertas = puertas.map(p => p.id === editandoId ? { ...p, nombre } : p);
+  } else {
+    puertas.push({ id, nombre });
+    suscribirPuerta(id);
+  }
+
+  guardarPuertas();
+  $('form').classList.add('oculto');
+  editandoId = null;
+  renderAjustes();
+  render();
+};
+
+// Editar y eliminar puertas
+$('listaAjustes').addEventListener('click', ev => {
+  const ed = ev.target.closest('[data-editar]');
+  const el = ev.target.closest('[data-eliminar]');
+
+  if (ed) abrirForm(puertas.find(p => p.id === ed.dataset.editar));
+
+  if (el) {
+    const id = el.dataset.eliminar;
+    if (!confirm('¿Eliminar esta puerta?')) return;
+    puertas = puertas.filter(p => p.id !== id);
+    if (client && conectado) {
+      client.unsubscribe(`${BASE}/${id}/status`);
+      client.unsubscribe(`${BASE}/${id}/ack`);
+    }
+    delete estado[id];
+    guardarPuertas();
+    renderAjustes();
+  }
+});
+
+$('btnBorrar').onclick = () => {
+  if (!confirm('¿Borrar la configuración y las puertas de este móvil?')) return;
+  localStorage.removeItem('cfgMqtt');
+  localStorage.removeItem('puertasMqtt');
+  location.reload();
+};
+
+renderAjustes();
+render();
+conectar();
+</script>
+</body>
+</html>
+
+
+<!-- <!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Puertas">
+<meta name="theme-color" content="#0E1116">
+<title>Puertas</title>
+<style>
+:root{--fondo:#0E1116;--tarjeta:#1A1F27;--acento:#3DDC97;--peligro:#FF6B6B;--texto:#E8ECF1;--sec:#8A94A3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--texto);font-family:-apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 20px 32px;min-height:100vh}
+header{display:flex;justify-content:space-between;align-items:center;margin:24px 0 20px}
+h1{font-size:26px;margin:0}
+button{font:inherit;border:none;cursor:pointer}
+.gear{background:none;color:var(--sec);font-size:24px;padding:8px}
+.card{display:flex;align-items:center;background:var(--tarjeta);border-radius:20px;padding:16px;margin-bottom:12px}
+.info{flex:1}
+.nombre{font-size:18px;font-weight:600}
+.msg{font-size:14px;color:var(--sec);margin-top:4px}
+.msg.err{color:var(--peligro)}
+.abrir{width:84px;height:84px;border-radius:50%;border:2px solid var(--acento);background:var(--tarjeta);color:var(--acento);font-weight:700;font-size:13px}
+.abrir.err{border-color:var(--peligro);color:var(--peligro)}
+.abrir:disabled{opacity:.5}
+.vacio{color:var(--sec)}
+.boton{width:100%;padding:14px;border-radius:16px;background:var(--acento);color:#000;font-weight:700;margin-bottom:12px}
+.secundario{background:var(--sec);color:#000;font-weight:700;padding:14px;border-radius:16px;flex:1}
+input{width:100%;padding:14px;border-radius:12px;border:1px solid #2E3642;background:var(--tarjeta);color:var(--texto);font-size:16px;margin-bottom:10px}
+.fila{display:flex;gap:10px}
+.acc{display:flex;gap:4px}
+.acc button{background:none;color:var(--acento);padding:6px;font-size:14px}
+.acc .del{color:var(--peligro)}
+.oculto{display:none}
+.volver{background:none;color:var(--acento);font-size:16px;padding:0;margin-bottom:12px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="titulo">Puertas</h1>
+  <button class="gear" id="btnAjustes">⚙</button>
+</header>
+
+<section id="vistaPrincipal">
+  <div id="lista"></div>
+</section>
+
+<section id="vistaAjustes" class="oculto">
+  <button class="volver" id="btnVolver">← Volver</button>
+  <button class="boton" id="btnNueva">+ Añadir puerta</button>
+
+  <div id="form" class="oculto">
+    <input id="fNombre" placeholder="Nombre (ej. Puerta principal)">
+    <input id="fIp" placeholder="IP (ej. 192.168.1.50)">
+    <input id="fToken" placeholder="Token" type="password">
+    <div class="fila">
+      <button class="secundario" id="fCancelar">Cancelar</button>
+      <button class="boton" id="fGuardar" style="margin:0">Guardar</button>
+    </div>
+  </div>
+
+  <div id="listaAjustes" style="margin-top:16px"></div>
+</section>
+
+<script>
+let puertas = JSON.parse(localStorage.getItem('puertas') || '[]');
+const estado = {};
+let editandoId = null;
+
+const lista = document.getElementById('lista');
+const listaAjustes = document.getElementById('listaAjustes');
+
+function guardarLista() {
+  localStorage.setItem('puertas', JSON.stringify(puertas));
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+// Id sin crypto.randomUUID (no disponible en http en Safari)
+function nuevoId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+function render() {
+  if (puertas.length === 0) {
+    lista.innerHTML = '<p class="vacio">No hay puertas. Pulsa ⚙ para añadir una.</p>';
+    return;
+  }
+  lista.innerHTML = puertas.map(p => {
+    const e = estado[p.id] || { msg: 'Lista', err: false, ocupado: false };
+    return `
+      <div class="card">
+        <div class="info">
+          <div class="nombre">${esc(p.nombre)}</div>
+          <div class="msg ${e.err ? 'err' : ''}">${esc(e.msg)}</div>
+        </div>
+        <button class="abrir ${e.err ? 'err' : ''}" data-id="${p.id}" ${e.ocupado ? 'disabled' : ''}>
+          ${e.ocupado ? '...' : 'ABRIR'}
+        </button>
+      </div>`;
+  }).join('');
+}
+
+function renderAjustes() {
+  if (puertas.length === 0) {
+    listaAjustes.innerHTML = '<p class="vacio">Todavía no hay puertas.</p>';
+    return;
+  }
+  listaAjustes.innerHTML = puertas.map(p => `
+    <div class="card">
+      <div class="info">
+        <div class="nombre">${esc(p.nombre)}</div>
+        <div class="msg">${esc(p.ip)}</div>
+      </div>
+      <div class="acc">
+        <button data-editar="${p.id}">Editar</button>
+        <button class="del" data-eliminar="${p.id}">Eliminar</button>
+      </div>
+    </div>`).join('');
+}
+
+async function abrir(id) {
+  const p = puertas.find(x => x.id === id);
+  if (!p) return;
+
+  estado[id] = { ocupado: true, msg: 'Enviando...', err: false };
+  render();
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  let msg, err = false;
+
+  try {
+    const r = await fetch(`http://${p.ip}/abrir`, {
+      method: 'POST',
+      headers: { 'X-Token': p.token },
+      signal: ctrl.signal
+    });
+    if (r.ok) msg = 'Puerta activada';
+    else if (r.status === 401) { msg = 'Token incorrecto'; err = true; }
+    else if (r.status === 429) { msg = 'Espera unos segundos'; err = true; }
+    else { msg = 'Error ' + r.status; err = true; }
+  } catch (e) {
+    msg = 'Sin conexión';
+    err = true;
+  }
+  clearTimeout(timer);
+
+  estado[id] = { ocupado: false, msg, err };
+  render();
+
+  if (!err) {
+    setTimeout(() => {
+      if (estado[id] && estado[id].msg === 'Puerta activada') {
+        estado[id] = { ocupado: false, msg: 'Lista', err: false };
+        render();
+      }
+    }, 3000);
+  }
+}
+
+// Eventos de la pantalla principal
+lista.addEventListener('click', e => {
+  const b = e.target.closest('.abrir');
+  if (b && !b.disabled) abrir(b.dataset.id);
+});
+
+// Navegación
+const vistaPrincipal = document.getElementById('vistaPrincipal');
+const vistaAjustes = document.getElementById('vistaAjustes');
+const form = document.getElementById('form');
+
+document.getElementById('btnAjustes').onclick = () => {
+  vistaPrincipal.classList.add('oculto');
+  vistaAjustes.classList.remove('oculto');
+  renderAjustes();
+};
+document.getElementById('btnVolver').onclick = () => {
+  vistaAjustes.classList.add('oculto');
+  vistaPrincipal.classList.remove('oculto');
+  form.classList.add('oculto');
+  render();
+};
+
+// Formulario
+function abrirForm(p) {
+  editandoId = p ? p.id : null;
+  document.getElementById('fNombre').value = p ? p.nombre : '';
+  document.getElementById('fIp').value = p ? p.ip : '';
+  document.getElementById('fToken').value = p ? p.token : '';
+  form.classList.remove('oculto');
+}
+
+document.getElementById('btnNueva').onclick = () => abrirForm(null);
+document.getElementById('fCancelar').onclick = () => {
+  form.classList.add('oculto');
+  editandoId = null;
+};
+
+document.getElementById('fGuardar').onclick = () => {
+  const nombre = document.getElementById('fNombre').value.trim();
+  const ip = document.getElementById('fIp').value.trim();
+  const token = document.getElementById('fToken').value.trim();
+  if (!nombre || !ip || !token) {
+    alert('Rellena nombre, IP y token');
+    return;
+  }
+  if (editandoId) {
+    puertas = puertas.map(p => p.id === editandoId ? { ...p, nombre, ip, token } : p);
+  } else {
+    puertas.push({ id: nuevoId(), nombre, ip, token });
+  }
+  guardarLista();
+  editandoId = null;
+  form.classList.add('oculto');
+  renderAjustes();
+};
+
+// Editar y eliminar
+listaAjustes.addEventListener('click', e => {
+  const ed = e.target.closest('[data-editar]');
+  const el = e.target.closest('[data-eliminar]');
+  if (ed) abrirForm(puertas.find(p => p.id === ed.dataset.editar));
+  if (el) {
+    puertas = puertas.filter(p => p.id !== el.dataset.eliminar);
+    guardarLista();
+    renderAjustes();
+  }
+});
+
+render();
+</script>
+</body>
+</html> -->
